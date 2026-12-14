@@ -393,6 +393,7 @@ enum Action {
     StartSearch,
     ClearSearch,
     OpenWith(PathBuf),
+    AnalyzeUsage(PathBuf),
 }
 
 pub struct ExplorerApp {
@@ -417,6 +418,7 @@ pub struct ExplorerApp {
     compare_on: bool,
     compare: Option<crate::compare::CompareResult>,
     next_copy_policy: Option<ConflictPolicy>,
+    usage: [Option<crate::usage::UsageView>; 2],
     ctx: egui::Context,
     pane_rects: [egui::Rect; 2],
     icons: crate::icons::IconCache,
@@ -472,6 +474,7 @@ impl ExplorerApp {
             compare_on: false,
             compare: None,
             next_copy_policy: None,
+            usage: [None, None],
             ctx,
             pane_rects: [egui::Rect::NOTHING; 2],
             icons: Default::default(),
@@ -826,6 +829,50 @@ impl ExplorerApp {
         self.jobs.push(job);
     }
 
+    fn usage_action(&mut self, pane: usize, a: crate::usage::UsageAction) {
+        use crate::usage::UsageAction as U;
+        match a {
+            U::Close => self.usage[pane] = None,
+            U::Delete(paths, permanent) => self.dialog = Some(Dialog::ConfirmDelete { paths, permanent }),
+            U::OpenFolder(p) => {
+                // Analyse bleibt stehen, Ordner öffnet sich in der anderen Spalte.
+                let other = 1 - pane;
+                self.settings.dual_pane = true;
+                self.usage[other] = None;
+                self.navigate(other, Location::Dir(p));
+            }
+            U::OpenFile(p) => {
+                if let Err(e) = open::that_detached(&p) {
+                    self.toast(format!("Öffnen fehlgeschlagen: {e}"));
+                }
+            }
+            U::CopyPath(t) => clipboard::set_text(&self.ctx, t),
+            U::Properties(p) => show_properties(&p),
+        }
+    }
+
+    /// Ordner für die Speicheranalyse aus der aktiven Spalte bestimmen.
+    fn usage_target(&self) -> Option<PathBuf> {
+        let tab = self.panes[self.active].tab();
+        match &tab.loc {
+            Location::Dir(d) => Some(d.clone()),
+            Location::Drives => tab.selected_entries().first().map(|e| e.path.clone()),
+            _ => None,
+        }
+    }
+
+    /// Nach Löschaufträgen die Analyse-Bäume nachführen.
+    fn sync_usage_deletions(&mut self) {
+        if self.dialog.is_some() || self.jobs.iter().any(|j| matches!(j.kind, JobKind::Delete | JobKind::Recycle) && !j.is_finished()) {
+            return;
+        }
+        for v in self.usage.iter_mut().flatten() {
+            if v.has_pending_delete() {
+                v.apply_deletions();
+            }
+        }
+    }
+
     fn start_delete(&mut self, paths: Vec<PathBuf>, permanent: bool) {
         let id = self.next_job_id();
         let kind = if permanent { JobKind::Delete } else { JobKind::Recycle };
@@ -905,6 +952,10 @@ impl ExplorerApp {
             }
             Action::Navigate(loc) => self.navigate(pane, loc),
             Action::OpenNewTab(loc) => self.add_tab(pane, loc),
+            Action::AnalyzeUsage(p) => {
+                self.usage[pane] = Some(crate::usage::UsageView::new(p, self.settings.copy_threads.clamp(2, 16), &self.ctx));
+                self.active = pane;
+            }
             Action::OpenOtherPane(loc) => {
                 self.settings.dual_pane = true;
                 self.navigate(other, loc);
@@ -1122,6 +1173,9 @@ impl ExplorerApp {
         }
         let text_focus = ctx.memory(|m| m.focused().is_some());
         let pane = self.active;
+        if self.usage[pane].is_some() {
+            return;
+        }
         let mut actions: Vec<Action> = Vec::new();
         let mut focus_filter = false;
 
@@ -1403,6 +1457,7 @@ impl eframe::App for ExplorerApp {
             });
 
         self.dialogs_ui(&ctx);
+        self.sync_usage_deletions();
         self.settings_window(&ctx);
         self.toast_ui(&ctx);
 
@@ -1644,6 +1699,22 @@ impl ExplorerApp {
                             }
                         }
                     }
+                    let usage_open = self.usage[self.active].is_some();
+                    if ui
+                        .selectable_label(usage_open, "📊 Speicher")
+                        .on_hover_text("Speicherbelegung des aktuellen Ordners/Laufwerks analysieren und aufräumen (wie TreeSize)")
+                        .clicked()
+                    {
+                        if usage_open {
+                            if let Some(v) = self.usage[self.active].take() {
+                                v.cancel();
+                            }
+                        } else if let Some(p) = self.usage_target() {
+                            self.do_action(self.active, Action::AnalyzeUsage(p));
+                        } else {
+                            self.toast("Bitte einen Ordner öffnen oder ein Laufwerk auswählen.");
+                        }
+                    }
                     if ui.selectable_label(self.settings.sidebar_visible, "☰ Seitenleiste").clicked() {
                         self.settings.sidebar_visible = !self.settings.sidebar_visible;
                     }
@@ -1691,6 +1762,7 @@ impl ExplorerApp {
         let mut nav: Option<Location> = None;
         let mut unpin: Option<PathBuf> = None;
         let mut new_tab: Option<Location> = None;
+        let mut analyze: Option<PathBuf> = None;
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(220.0)
@@ -1746,7 +1818,13 @@ impl ExplorerApp {
                         let letter = d.root.to_string_lossy().trim_end_matches('\\').to_string();
                         let icon = if d.kind == "Netzlaufwerk" { "🖧" } else { "🖴" };
                         let tex = self.icons.by_path(&ctx, &d.root);
-                        item(ui, tex, icon, &format!("{} ({letter})", d.label), Location::Dir(d.root.clone()));
+                        let r = item(ui, tex, icon, &format!("{} ({letter})", d.label), Location::Dir(d.root.clone()));
+                        r.context_menu(|ui| {
+                            if ui.button("📊 Speicherbelegung analysieren").clicked() {
+                                analyze = Some(d.root.clone());
+                                ui.close();
+                            }
+                        });
                         if d.total > 0 {
                             let used = 1.0 - d.free as f32 / d.total as f32;
                             let fill = if used > 0.9 { Color32::from_rgb(0xD9, 0x48, 0x48) } else if dark { theme::ACCENT } else { theme::ACCENT_LIGHT };
@@ -1770,6 +1848,9 @@ impl ExplorerApp {
         }
         if let Some(p) = unpin {
             self.settings.pinned.retain(|x| *x != p);
+        }
+        if let Some(p) = analyze {
+            self.do_action(self.active, Action::AnalyzeUsage(p));
         }
     }
 
@@ -1814,6 +1895,14 @@ impl ExplorerApp {
         self.pane_rects[pane] = rect;
         if ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))) {
             self.active = pane;
+        }
+        if let Some(mut view) = self.usage[pane].take() {
+            let ua = view.ui(ui, &mut self.icons, pane, self.active == pane && self.dialog.is_none());
+            self.usage[pane] = Some(view);
+            for a in ua {
+                self.usage_action(pane, a);
+            }
+            return;
         }
         let is_active = self.active == pane;
         let dual = self.settings.dual_pane;
@@ -2180,7 +2269,7 @@ impl ExplorerApp {
 
                     let resp = row.response();
                     if resp.clicked() {
-                        clicked = Some((r, resp.ctx.input(|i| i.modifiers)));
+                        clicked = Some((r, crate::usage::click_modifiers(&resp.ctx)));
                     }
                     if resp.double_clicked() {
                         double = Some(r);
@@ -2226,7 +2315,7 @@ impl ExplorerApp {
                                 ui.close();
                             }
                         }
-                        if !in_zip && !is_drives && has_clip && ui.button("Einfügeneration\tStrg+V").clicked() {
+                        if !in_zip && !is_drives && has_clip && ui.button("Einfügen\tStrg+V").clicked() {
                             actions.push(Action::Paste);
                             ui.close();
                         }
@@ -2275,6 +2364,10 @@ impl ExplorerApp {
                                 ui.close();
                             }
                         }
+                        if e_is_dir && !in_zip && ui.button("📊 Speicherbelegung analysieren").clicked() {
+                            actions.push(Action::AnalyzeUsage(e_path.clone()));
+                            ui.close();
+                        }
                         if !in_zip && ui.button("Eigenschaften").clicked() {
                             actions.push(Action::Properties(e_path.clone()));
                             ui.close();
@@ -2286,7 +2379,7 @@ impl ExplorerApp {
         // Leerer Bereich: Kontextmenü für den Ordner selbst.
         if let Some(dir) = tab.loc.fs_dir().map(Path::to_path_buf) {
             bg.context_menu(|ui| {
-                if ui.button("Einfügeneration\tStrg+V").clicked() {
+                if ui.button("Einfügen\tStrg+V").clicked() {
                     actions.push(Action::Paste);
                     ui.close();
                 }
@@ -2309,6 +2402,10 @@ impl ExplorerApp {
                 }
                 if ui.button("📌 Ordner anheften").clicked() {
                     actions.push(Action::Pin(dir.clone()));
+                    ui.close();
+                }
+                if ui.button("📊 Speicherbelegung analysieren").clicked() {
+                    actions.push(Action::AnalyzeUsage(dir.clone()));
                     ui.close();
                 }
                 if ui.button("Eigenschaften").clicked() {

@@ -46,6 +46,10 @@ daneben (z. B. auf einem USB-Stick). Ohne diese Datei nutzt das Programm
 * Automatisches Aktualisieren bei Änderungen im Ordner
 * Seitenleiste mit Schnellzugriff, angehefteten Ordnern und Laufwerken samt Füllstand
 * Dark Mode, Light Mode oder Windows-Einstellung folgen
+* **Ordnervergleich** (⚖ Vergleichen): beide Spalten farbig markiert, inkl. Unterordnern; Angleichen per Klick (ersetzt nur ältere Dateien)
+* **Speicheranalyse** (📊 Speicher, oder Rechtsklick auf Ordner/Laufwerk): wie TreeSize – Ordnerbaum nach Größe,
+  größte Dateien, Dateitypen; Auswahl (Strg+Klick) per Rechtsklick, Knopf oder Entf / Umschalt+Entf in den Papierkorb oder endgültig löschen.
+  Verknüpfungspunkte (Junctions) werden nicht verfolgt. Für Systemordner ohne Zugriff als Administrator starten.
 
 ## Tastenkürzel
 

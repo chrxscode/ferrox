@@ -10,6 +10,7 @@ mod icons;
 mod search;
 mod settings;
 mod theme;
+mod usage;
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, WgpuSetup, WgpuSetupCreateNew};
