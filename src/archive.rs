@@ -219,7 +219,7 @@ pub fn extract_to_temp(archive: &Path, index: &ZipIndex, inner: &str) -> Result<
     let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| e.to_string())?;
     let mut zf = zip.by_index(it.index).map_err(|e| e.to_string())?;
     let name = inner.rsplit('/').next().unwrap_or(inner);
-    let dir = std::env::temp_dir().join("CBSexplorer").join(format!(
+    let dir = std::env::temp_dir().join("Ferrox").join(format!(
         "{:x}",
         archive.to_string_lossy().bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))
     ));

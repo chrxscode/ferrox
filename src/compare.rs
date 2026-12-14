@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn recursive() {
-        let base = std::env::temp_dir().join(format!("cbs_cmp_test_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("ferrox_cmp_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (a, b) = (base.join("a"), base.join("b"));
         for d in [&a, &b] {

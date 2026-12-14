@@ -1,5 +1,5 @@
 //! Austausch von Dateien über die Windows-Zwischenablage (CF_HDROP), damit
-//! Kopieren/Einfügen auch zwischen CBS Explorer und dem Windows Explorer klappt.
+//! Kopieren/Einfügen auch zwischen Ferrox und dem Windows Explorer klappt.
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;

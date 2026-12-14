@@ -968,7 +968,7 @@ mod tests {
 
     #[test]
     fn scan_and_remove() {
-        let base = std::env::temp_dir().join(format!("cbs_usage_test_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("ferrox_usage_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("gross").join("tief")).unwrap();
         std::fs::create_dir_all(base.join("klein")).unwrap();

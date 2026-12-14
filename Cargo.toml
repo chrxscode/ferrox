@@ -1,12 +1,13 @@
 [package]
-name = "cbs_explorer"
+name = "ferrox"
 version = "0.1.0"
 edition = "2024"
-description = "CBS Explorer – schneller Dateimanager für Windows und Windows Server"
+description = "Ferrox – schneller Dateimanager für Windows und Windows Server"
 license = "MIT"
+build = "build.rs"
 
 [[bin]]
-name = "CBSexplorer"
+name = "Ferrox"
 path = "src/main.rs"
 
 [dependencies]
@@ -34,6 +35,9 @@ windows = { version = "0.101.0", features = [
 ] }
 notify = "9.0.0"
 jiff = "1.1.1"
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

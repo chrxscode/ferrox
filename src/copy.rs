@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn copy_and_move_tree() {
-        let base = std::env::temp_dir().join(format!("cbs_copy_test_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("ferrox_copy_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src = base.join("quelle");
         let dst = base.join("ziel");

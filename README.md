@@ -1,4 +1,6 @@
-# CBS Explorer
+<img src="assets/ferrox.png" width="96" alt="Ferrox-Logo">
+
+# Ferrox
 
 Schneller Dateimanager für Windows, geschrieben in Rust (egui/wgpu).
 
@@ -10,16 +12,18 @@ Schneller Dateimanager für Windows, geschrieben in Rust (egui/wgpu).
 
 ## Portable-Version
 
-`CBSexplorer-portable-<version>.zip` entpacken und `CBSexplorer.exe` starten.
+`Ferrox-portable-<version>.zip` entpacken und `Ferrox.exe` starten.
 Liegt `portable.txt` neben der EXE, landen alle Einstellungen im Ordner `data`
 daneben (z. B. auf einem USB-Stick). Ohne diese Datei nutzt das Programm
-`%APPDATA%\CBS Explorer`.
+`%APPDATA%\Ferrox`. Einstellungen der Vorgängerversion „CBS Explorer“ werden beim
+ersten Start automatisch übernommen.
 
 ## Start-Optionen
 
 | Option | Wirkung |
 |---|---|
-| `CBSexplorer.exe D:\Daten` | Startet direkt in einem Ordner |
+| `Ferrox.exe D:\Daten` | Startet direkt in einem Ordner |
+| `Ferrox.exe D:\Quelle \\server\ziel --compare` | Zwei Ordner nebeneinander öffnen und sofort vergleichen |
 | `--software` | Erzwingt den CPU-Renderer (WARP), z. B. bei Grafikfehlern per RDP |
 | `WGPU_BACKEND=vulkan` | Anderes Grafik-Backend wählen (Standard: DX12) |
 
@@ -71,7 +75,8 @@ daneben (z. B. auf einem USB-Stick). Ohne diese Datei nutzt das Programm
 ## Bauen
 
 ```powershell
-cargo build --release              # target\release\CBSexplorer.exe
-.\build-portable.ps1                # dist\CBSexplorer-portable-<version>.zip
+cargo build --release              # target\release\Ferrox.exe
+.\build-portable.ps1                # dist\Ferrox-portable-<version>.zip
 cargo test --release                # Tests inkl. Kopier-Engine
+python scripts\make_icon.py         # Icon neu erzeugen (assets\ferrox.ico/.png, braucht Pillow)
 ```

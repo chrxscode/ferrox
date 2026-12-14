@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Liegt neben der EXE eine Datei `portable.txt`, läuft CBS Explorer im
+/// Liegt neben der EXE eine Datei `portable.txt`, läuft Ferrox im
 /// Portable-Modus: alle Einstellungen landen im Unterordner `data` neben der EXE
 /// statt in %APPDATA%.
 pub fn portable_data_dir() -> Option<PathBuf> {

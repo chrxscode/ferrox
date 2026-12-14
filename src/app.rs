@@ -409,6 +409,8 @@ pub struct ExplorerApp {
     jobs_finished_seen: HashSet<u64>,
     clip: Option<Clip>,
     dialog: Option<Dialog>,
+    /// Wie viele Bilder der aktuelle Dialog schon offen ist.
+    dialog_frames: u32,
     toast: Option<(String, Instant)>,
     watcher: Option<notify::RecommendedWatcher>,
     watched: HashSet<PathBuf>,
@@ -422,6 +424,7 @@ pub struct ExplorerApp {
     ctx: egui::Context,
     pane_rects: [egui::Rect; 2],
     icons: crate::icons::IconCache,
+    logo: Option<egui::TextureHandle>,
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +468,7 @@ impl ExplorerApp {
             jobs_finished_seen: HashSet::new(),
             clip: None,
             dialog: None,
+            dialog_frames: 0,
             toast: None,
             watcher,
             watched: HashSet::new(),
@@ -478,6 +482,7 @@ impl ExplorerApp {
             ctx,
             pane_rects: [egui::Rect::NOTHING; 2],
             icons: Default::default(),
+            logo: load_logo(&cc.egui_ctx),
             settings,
         };
 
@@ -1348,6 +1353,14 @@ fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) {
     });
 }
 
+/// App-Logo als Textur (mit Mipmaps, damit es auch klein scharf bleibt).
+fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ferrox.png")).ok()?;
+    let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    let opts = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    Some(ctx.load_texture("ferrox_logo", img, opts))
+}
+
 fn show_properties(path: &Path) {
     use windows::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::core::{HSTRING, PCWSTR, w};
@@ -1667,7 +1680,10 @@ impl ExplorerApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let accent = if ui.visuals().dark_mode { theme::ACCENT } else { theme::ACCENT_LIGHT };
-                    ui.label(RichText::new("⚡ CBS Explorer").strong().size(15.0).color(accent));
+                    if let Some(logo) = &self.logo {
+                        ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), egui::vec2(22.0, 22.0))));
+                    }
+                    ui.label(RichText::new("Ferrox").strong().size(15.0).color(accent));
                     ui.separator();
                     if ui.button("➕ Tab").on_hover_text("Neuer Tab (Strg+T)").clicked() {
                         let loc = self.panes[self.active].tab().loc.clone();
@@ -1732,7 +1748,7 @@ impl ExplorerApp {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("ℹ").on_hover_text("Über CBS Explorer").clicked() {
+                        if ui.button("ℹ").on_hover_text("Über Ferrox").clicked() {
                             self.dialog = Some(Dialog::About);
                         }
                         if ui.button("⚙").on_hover_text("Einstellungen").clicked() {
@@ -2621,6 +2637,10 @@ impl ExplorerApp {
 
         let mut close = false;
         let mut run: Option<Box<dyn FnOnce(&mut ExplorerApp)>> = None;
+        // Der Klick, der einen Dialog öffnet, darf ihn nicht gleich als
+        // „Klick daneben“ wieder schließen.
+        self.dialog_frames = if self.dialog.is_some() { self.dialog_frames.saturating_add(1) } else { 0 };
+        let can_close = self.dialog_frames > 1;
         match &mut self.dialog {
             Some(Dialog::ConfirmDelete { paths, permanent }) => {
                 let permanent = *permanent;
@@ -2650,7 +2670,7 @@ impl ExplorerApp {
                         }
                     });
                 });
-                if r.should_close() {
+                if r.should_close() && can_close {
                     close = true;
                 }
             }
@@ -2685,14 +2705,19 @@ impl ExplorerApp {
                         }
                     });
                 });
-                if r.should_close() {
+                if r.should_close() && can_close {
                     close = true;
                 }
             }
             Some(Dialog::About) => {
                 let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
                     ui.set_width(400.0);
-                    ui.heading("CBS Explorer");
+                    ui.horizontal(|ui| {
+                        if let Some(logo) = &self.logo {
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), egui::vec2(48.0, 48.0))));
+                        }
+                        ui.heading(RichText::new("Ferrox").size(26.0).strong());
+                    });
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(6.0);
                     ui.label("Schneller Dateimanager in Rust für Windows 10/11 und Windows Server 2016 bis 2025.");
@@ -2705,7 +2730,7 @@ impl ExplorerApp {
                         close = true;
                     }
                 });
-                if r.should_close() {
+                if r.should_close() && can_close {
                     close = true;
                 }
             }
@@ -2754,7 +2779,7 @@ impl ExplorerApp {
                     ui.label("Datenablage");
                     ui.label(match settings::portable_data_dir() {
                         Some(d) => format!("Portable: {}", d.display()),
-                        None => "%APPDATA%\\CBS Explorer".into(),
+                        None => "%APPDATA%\\Ferrox".into(),
                     });
                     ui.end_row();
                 });
