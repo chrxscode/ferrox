@@ -1,0 +1,7 @@
+# Statisch gegen die C-Runtime linken: Die EXE braucht dann kein
+# Visual-C++-Redistributable und läuft "nackt" auf Windows Server 2016+.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

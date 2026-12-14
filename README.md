@@ -1,0 +1,73 @@
+# CBS Explorer
+
+Schneller Dateimanager für Windows, geschrieben in Rust (egui/wgpu).
+
+## Systemvoraussetzungen
+
+* Windows 10 / 11 (x64)
+* Windows Server 2016, 2019, 2022, 2025 – auch ohne Grafikkarte (RDP, VMs)
+* Keine Installation, kein Visual-C++-Redistributable nötig (statisch gelinkt)
+
+## Portable-Version
+
+`CBSexplorer-portable-<version>.zip` entpacken und `CBSexplorer.exe` starten.
+Liegt `portable.txt` neben der EXE, landen alle Einstellungen im Ordner `data`
+daneben (z. B. auf einem USB-Stick). Ohne diese Datei nutzt das Programm
+`%APPDATA%\CBS Explorer`.
+
+## Start-Optionen
+
+| Option | Wirkung |
+|---|---|
+| `CBSexplorer.exe D:\Daten` | Startet direkt in einem Ordner |
+| `--software` | Erzwingt den CPU-Renderer (WARP), z. B. bei Grafikfehlern per RDP |
+| `WGPU_BACKEND=vulkan` | Anderes Grafik-Backend wählen (Standard: DX12) |
+
+## Warum schneller als der Windows Explorer?
+
+* **Paralleles Kopieren:** Kleine Dateien kopieren 8 Threads gleichzeitig (einstellbar 1–32).
+  Gerade bei Netzwerkfreigaben (SMB) und SSDs bringt das ein Vielfaches an Tempo.
+* **Große Dateien ungepuffert:** Ab 64 MiB (einstellbar) mit `COPY_FILE_NO_BUFFERING`
+  am Dateisystem-Cache vorbei. Der Durchsatz bleibt konstant, der RAM wird nicht geflutet.
+* **Eine Rückfrage statt vieler:** Konflikte werden vorab gezählt und einmal entschieden
+  (Ersetzen, nur ältere ersetzen, Überspringen, Beide behalten).
+* **Verschieben auf demselben Laufwerk** ist ein reines Umbenennen.
+* **Nichts blockiert die Oberfläche:** Ordner laden, Suchen und Kopieren laufen in Hintergrund-Threads.
+* **ZIP parallel entpacken:** jeder Thread dekomprimiert eigene Einträge.
+
+## Funktionen
+
+* Tabs je Spalte, Zweispalten-Ansicht (Dual Pane)
+* Breadcrumb-Adresszeile (Klick daneben = Pfad eintippen, `%USERPROFILE%` usw. wird aufgelöst)
+* Sortierbare Detailansicht mit natürlicher Sortierung, Sofort-Filter, rekursive Suche (`*`/`?`)
+* ZIP-Archive wie Ordner öffnen, Dateien daraus öffnen, kopieren und entpacken
+* Kopieren/Einfügen kompatibel mit dem Windows Explorer (Zwischenablage), Drag & Drop hinein
+* Papierkorb oder endgültig löschen, Umbenennen, Neuer Ordner, Eigenschaften-Dialog, „Öffnen mit"
+* Automatisches Aktualisieren bei Änderungen im Ordner
+* Seitenleiste mit Schnellzugriff, angehefteten Ordnern und Laufwerken samt Füllstand
+* Dark Mode, Light Mode oder Windows-Einstellung folgen
+
+## Tastenkürzel
+
+| Taste | Aktion |
+|---|---|
+| Strg+T / Strg+W | Tab öffnen / schließen |
+| Strg+Tab | Nächster Tab |
+| Strg+L | Adresse eingeben |
+| Strg+F | Filter; Enter darin = Unterordner durchsuchen, Esc beendet |
+| Strg+C / X / V | Kopieren / Ausschneiden / Einfügen |
+| F5 / F6 | In andere Spalte kopieren / verschieben (Zweispaltig), sonst F5 = Aktualisieren |
+| Tab | Spalte wechseln |
+| F2 | Umbenennen |
+| F7, Strg+Umschalt+N | Neuer Ordner |
+| Entf / Umschalt+Entf | Papierkorb / endgültig löschen |
+| Alt+← / → / ↑, Rücktaste | Zurück / Vor / Übergeordneter Ordner |
+| Buchstaben tippen | Zum passenden Eintrag springen |
+
+## Bauen
+
+```powershell
+cargo build --release              # target\release\CBSexplorer.exe
+.\build-portable.ps1                # dist\CBSexplorer-portable-<version>.zip
+cargo test --release                # Tests inkl. Kopier-Engine
+```
