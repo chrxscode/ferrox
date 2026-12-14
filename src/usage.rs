@@ -12,6 +12,7 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 
 use crate::fsutil::{extension_lower, format_size};
+use crate::cleanup::{self, Category};
 use crate::icons::IconCache;
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -21,6 +22,8 @@ const TOP_FILES: usize = 500;
 pub struct UFile {
     pub name: Box<str>,
     pub size: u64,
+    /// Änderungszeit in Sekunden seit 1970 (0 = unbekannt).
+    pub mtime: i64,
     pub removed: bool,
 }
 
@@ -119,7 +122,12 @@ pub fn spawn_scan(root: PathBuf, threads: usize, ctx: egui::Context) -> Arc<Scan
                                         }
                                     } else {
                                         p.bytes.fetch_add(m.len(), Ordering::Relaxed);
-                                        files.push(UFile { name, size: m.len(), removed: false });
+                                        let mtime = m
+                                            .modified()
+                                            .ok()
+                                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                            .map_or(0, |d| d.as_secs() as i64);
+                                        files.push(UFile { name, size: m.len(), mtime, removed: false });
                                     }
                                 }
                             }
@@ -229,6 +237,26 @@ impl UsageTree {
         }
     }
 
+    /// Prüft einen Teilbaum gegen die Platte und entfernt, was nicht mehr existiert.
+    fn refresh_dir(&mut self, id: usize) {
+        let children = self.nodes[id].children.clone();
+        for c in children {
+            if self.nodes[c].removed {
+                continue;
+            }
+            if self.nodes[c].path.exists() {
+                self.refresh_dir(c);
+            } else {
+                self.remove_dir(c);
+            }
+        }
+        for i in 0..self.nodes[id].files.len() {
+            if !self.nodes[id].files[i].removed && !self.path_of_file(id, i).exists() {
+                self.remove_file(id, i);
+            }
+        }
+    }
+
     fn remove_file(&mut self, dir: usize, idx: usize) {
         let f = &mut self.nodes[dir].files[idx];
         if f.removed {
@@ -264,6 +292,7 @@ pub enum UsageTabKind {
     Tree,
     TopFiles,
     Types,
+    Cleanup,
 }
 
 pub enum UsageAction {
@@ -291,6 +320,14 @@ pub struct UsageView {
     /// Zum Löschen geschickte Einträge – werden nach dem Löschen aus dem Baum entfernt.
     pending_delete: Vec<RowKey>,
     threads: usize,
+    /// Löschvorschläge (ohne Duplikate) und angehakte Einträge.
+    suggestions: Vec<cleanup::Suggestion>,
+    checked: HashSet<RowKey>,
+    preselected: bool,
+    dups: Option<Arc<cleanup::DupProgress>>,
+    dup_groups: Option<Vec<cleanup::DupGroup>>,
+    /// Laufendes „Papierkorb leeren“: (Ordner-ID von $Recycle.Bin, fertig?)
+    recycle_jobs: Vec<(usize, Arc<AtomicBool>)>,
 }
 
 impl UsageView {
@@ -310,6 +347,12 @@ impl UsageView {
             elapsed: Duration::ZERO,
             pending_delete: Vec::new(),
             threads,
+            suggestions: Vec::new(),
+            checked: HashSet::new(),
+            preselected: false,
+            dups: None,
+            dup_groups: None,
+            recycle_jobs: Vec::new(),
         }
     }
 
@@ -338,6 +381,97 @@ impl UsageView {
         }
         self.rows_dirty = true;
         self.recompute_stats();
+        self.recompute_cleanup();
+    }
+
+    fn is_removed(&self, k: RowKey) -> bool {
+        let Some(t) = &self.tree else { return true };
+        match k {
+            RowKey::Dir(id) => t.nodes[id].removed,
+            RowKey::File(d, i) => t.nodes[d].removed || t.nodes[d].files[i].removed,
+        }
+    }
+
+    /// Vorschläge neu aus dem Baum ableiten (nach Scan und nach jedem Löschen).
+    fn recompute_cleanup(&mut self) {
+        let Some(tree) = &self.tree else { return };
+        self.suggestions = cleanup::analyze(tree);
+        if !self.preselected {
+            self.preselected = true;
+            self.checked = self.suggestions.iter().filter(|s| s.cat.preselect()).map(|s| s.id).collect();
+        }
+        // Duplikat-Gruppen um Gelöschtes bereinigen.
+        if let Some(groups) = self.dup_groups.take() {
+            let groups: Vec<cleanup::DupGroup> = groups
+                .into_iter()
+                .map(|mut g| {
+                    g.files.retain(|k| !self.is_removed(*k));
+                    g
+                })
+                .filter(|g| g.files.len() > 1)
+                .collect();
+            self.dup_groups = Some(groups);
+        }
+        let mut valid: HashSet<RowKey> = self.suggestions.iter().map(|s| s.id).collect();
+        if let Some(g) = &self.dup_groups {
+            valid.extend(g.iter().flat_map(|g| g.files.iter().skip(1).copied()));
+        }
+        self.checked.retain(|k| valid.contains(k));
+    }
+
+    fn start_dup_search(&mut self, ctx: &egui::Context) {
+        let Some(tree) = &self.tree else { return };
+        let covered: HashSet<usize> = self
+            .suggestions
+            .iter()
+            .flat_map(|s| s.keys.iter().chain(std::iter::once(&s.id)))
+            .filter_map(|k| if let RowKey::Dir(d) = k { Some(*d) } else { None })
+            .collect();
+        let cands = cleanup::dup_candidates(tree, &covered);
+        let mtimes = cands
+            .iter()
+            .map(|(_, _, k)| {
+                let RowKey::File(d, i) = *k else { return (*k, 0) };
+                (*k, tree.nodes[d].files[i].mtime)
+            })
+            .collect();
+        self.dup_groups = None;
+        self.dups = Some(cleanup::spawn_dups(cands, mtimes, self.threads, ctx.clone()));
+    }
+
+    /// Angehakte Vorschläge löschen (bzw. Papierkorb leeren).
+    fn cleanup_delete(&mut self, permanent: bool, actions: &mut Vec<UsageAction>) {
+        let mut keys: Vec<RowKey> = Vec::new();
+        let mut bins: Vec<(usize, PathBuf)> = Vec::new();
+        for s in &self.suggestions {
+            if !self.checked.contains(&s.id) {
+                continue;
+            }
+            match (s.special, s.id) {
+                (Some(cleanup::Special::EmptyRecycleBin), RowKey::Dir(id)) => bins.push((id, s.path.clone())),
+                _ => keys.extend(s.keys.iter().copied()),
+            }
+        }
+        if let Some(groups) = &self.dup_groups {
+            for g in groups {
+                keys.extend(g.files.iter().skip(1).filter(|k| self.checked.contains(k)).copied());
+            }
+        }
+        for (id, drive) in bins {
+            let done = Arc::new(AtomicBool::new(false));
+            let d = Arc::clone(&done);
+            std::thread::spawn(move || {
+                cleanup::empty_recycle_bin(&drive);
+                d.store(true, Ordering::SeqCst);
+            });
+            self.recycle_jobs.push((id, done));
+            self.checked.remove(&RowKey::Dir(id));
+        }
+        let paths: Vec<PathBuf> = keys.iter().filter_map(|k| self.label_for(*k)).collect();
+        if !paths.is_empty() {
+            self.pending_delete = keys;
+            actions.push(UsageAction::Delete(paths, permanent));
+        }
     }
 
     pub fn has_pending_delete(&self) -> bool {
@@ -406,6 +540,24 @@ impl UsageView {
             self.elapsed = self.started.elapsed();
             self.rows_dirty = true;
             self.recompute_stats();
+            self.recompute_cleanup();
+        }
+        // Fertig geleerte Papierkörbe im Baum nachführen.
+        if !self.recycle_jobs.is_empty() {
+            let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.recycle_jobs).into_iter().partition(|(_, d)| d.load(Ordering::SeqCst));
+            self.recycle_jobs = running;
+            if !done.is_empty() {
+                if let Some(t) = &mut self.tree {
+                    for (id, _) in &done {
+                        t.refresh_dir(*id);
+                    }
+                }
+                self.rows_dirty = true;
+                self.recompute_stats();
+                self.recompute_cleanup();
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(300));
+            }
         }
 
         // Kopfzeile
@@ -478,9 +630,13 @@ impl UsageView {
             ui.selectable_value(&mut self.tab, UsageTabKind::Tree, "🗀 Ordnerbaum");
             ui.selectable_value(&mut self.tab, UsageTabKind::TopFiles, format!("🗋 Größte Dateien ({})", self.top_files.len()));
             ui.selectable_value(&mut self.tab, UsageTabKind::Types, "📈 Dateitypen");
+            let total: u64 = self.suggestions.iter().map(|s| s.size).sum::<u64>()
+                + self.dup_groups.iter().flatten().map(|g| g.size * (g.files.len() as u64 - 1)).sum::<u64>();
+            ui.selectable_value(&mut self.tab, UsageTabKind::Cleanup, format!("💡 Vorschläge ({})", format_size(total)))
+                .on_hover_text("Was sich gefahrlos oder nach Prüfung löschen lässt – inklusive doppelter Dateien");
         });
         // Eigene, immer vorhandene Zeile für die Auswahl – so springt die Liste beim Auswählen nicht.
-        ui.horizontal_wrapped(|ui| {
+        if self.tab != UsageTabKind::Cleanup { ui.horizontal_wrapped(|ui| {
             let sel = self.selected_paths();
             let sel_size: u64 = {
                 let tree = self.tree.as_ref().unwrap();
@@ -519,13 +675,14 @@ impl UsageView {
             }
             ui.separator();
             ui.add(egui::Label::new(RichText::new(info).weak()).truncate());
-        });
+        }); }
         ui.add_space(2.0);
 
         match self.tab {
             UsageTabKind::Tree => self.tree_ui(ui, icons, pane, &mut actions),
             UsageTabKind::TopFiles => self.top_ui(ui, icons, pane, &mut actions),
             UsageTabKind::Types => self.types_ui(ui, icons, pane),
+            UsageTabKind::Cleanup => self.cleanup_ui(ui, icons, &mut actions),
         }
         actions
     }
@@ -860,6 +1017,281 @@ impl UsageView {
         }
     }
 
+    fn cleanup_ui(&mut self, ui: &mut egui::Ui, icons: &mut IconCache, actions: &mut Vec<UsageAction>) {
+        let ctx = ui.ctx().clone();
+        let dark = ui.visuals().dark_mode;
+        let green = if dark { Color32::from_rgb(0x5C, 0xC8, 0x6E) } else { Color32::from_rgb(0x1E, 0x8A, 0x36) };
+        let yellow = if dark { Color32::from_rgb(0xE8, 0xB8, 0x4A) } else { Color32::from_rgb(0xA8, 0x6E, 0x00) };
+
+        // Duplikatsuche beim ersten Öffnen starten, Ergebnis übernehmen.
+        if self.dups.is_none() {
+            self.start_dup_search(&ctx);
+        }
+        if self.dup_groups.is_none() {
+            if let Some(d) = &self.dups {
+                if d.done.load(Ordering::SeqCst) {
+                    self.dup_groups = d.result.lock().unwrap().take();
+                    self.recompute_cleanup();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                }
+            }
+        }
+
+        // --- Kopfzeile: Summe der Auswahl und Aktionen ----------------------
+        let mut sel_count = 0usize;
+        let mut sel_size = 0u64;
+        for s in &self.suggestions {
+            if self.checked.contains(&s.id) {
+                sel_count += 1;
+                sel_size += s.size;
+            }
+        }
+        for g in self.dup_groups.iter().flatten() {
+            for k in g.files.iter().skip(1) {
+                if self.checked.contains(k) {
+                    sel_count += 1;
+                    sel_size += g.size;
+                }
+            }
+        }
+        let mut do_delete: Option<bool> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Ausgewählt: {sel_count} ({})", format_size(sel_size))).strong());
+            if ui.add_enabled(sel_count > 0, egui::Button::new("🗑 In Papierkorb")).clicked() {
+                do_delete = Some(false);
+            }
+            if ui
+                .add_enabled(sel_count > 0, egui::Button::new("Endgültig löschen"))
+                .on_hover_text("Gibt den Platz sofort frei")
+                .clicked()
+            {
+                do_delete = Some(true);
+            }
+            if ui.button("Alle sicheren auswählen").clicked() {
+                for s in &self.suggestions {
+                    if s.cat.safe() {
+                        self.checked.insert(s.id);
+                    }
+                }
+            }
+            if ui.add_enabled(!self.checked.is_empty(), egui::Button::new("Auswahl leeren")).clicked() {
+                self.checked.clear();
+            }
+        });
+        ui.label(
+            RichText::new("Hinweis: Beim Papierkorb wird der Platz erst nach dem Leeren frei. Es wird nichts ohne Rückfrage gelöscht.")
+                .small()
+                .weak(),
+        );
+        if !cleanup::is_admin() && self.suggestions.iter().any(|s| s.admin) {
+            ui.label(
+                RichText::new("🛡 Mit „Admin“ markierte Vorschläge brauchen Administratorrechte – Ferrox dazu als Administrator starten.")
+                    .small()
+                    .color(yellow),
+            );
+        }
+        ui.add_space(4.0);
+
+        let tree = self.tree.as_ref().unwrap();
+        let mut toggles: Vec<(RowKey, bool)> = Vec::new();
+        let mut restart_dups = false;
+        let mut cancel_dups = false;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for cat in Category::ALL {
+                let items: Vec<&cleanup::Suggestion> = self.suggestions.iter().filter(|s| s.cat == cat).collect();
+                let (badge, badge_col) = if cat.safe() { ("sicher", green) } else { ("prüfen", yellow) };
+                if cat == Category::Duplicates {
+                    let wasted: u64 = self.dup_groups.iter().flatten().map(|g| g.size * (g.files.len() as u64 - 1)).sum();
+                    let head = format!("{} {} – {}", cat.icon(), cat.title(), format_size(wasted));
+                    let many = self.dup_groups.as_ref().is_some_and(|g| g.len() > 15);
+                    egui::CollapsingHeader::new(RichText::new(head).strong())
+                        .id_salt(("cat", cat as u8))
+                        .default_open(!many)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(badge).small().color(badge_col));
+                            ui.label(RichText::new(cat.hint()).small().weak());
+                            match (&self.dups, &self.dup_groups) {
+                                (Some(d), None) => {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        if d.phase.load(Ordering::Relaxed) == 0 {
+                                            ui.label(format!(
+                                                "Vorprüfung: {} von {} gleich großen Dateien",
+                                                d.files_done.load(Ordering::Relaxed),
+                                                d.files_total.load(Ordering::Relaxed)
+                                            ));
+                                        } else {
+                                            ui.label(format!(
+                                                "Vergleiche Inhalte: {} von {}",
+                                                format_size(d.bytes_done.load(Ordering::Relaxed)),
+                                                format_size(d.bytes_total.load(Ordering::Relaxed))
+                                            ));
+                                        }
+                                        if ui.small_button("Abbrechen").clicked() {
+                                            cancel_dups = true;
+                                        }
+                                    });
+                                }
+                                (Some(d), Some(groups)) => {
+                                    if d.cancel.load(Ordering::Relaxed) {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Suche abgebrochen – Ergebnis unvollständig.");
+                                            if ui.small_button("Erneut suchen").clicked() {
+                                                restart_dups = true;
+                                            }
+                                        });
+                                    }
+                                    if groups.is_empty() {
+                                        ui.label(RichText::new("Keine doppelten Dateien ab 1 MB gefunden.").weak());
+                                    } else if ui.small_button("Alle Kopien auswählen").clicked() {
+                                        for g in groups {
+                                            for k in g.files.iter().skip(1) {
+                                                toggles.push((*k, true));
+                                            }
+                                        }
+                                    }
+                                    for g in groups.iter().take(300) {
+                                        let RowKey::File(d0, i0) = g.files[0] else { continue };
+                                        let name = &tree.nodes[d0].files[i0].name;
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            if let Some(t) = icons.by_ext(&ctx, name) {
+                                                ui.add(egui::Image::new(egui::load::SizedTexture::new(t.id(), egui::vec2(16.0, 16.0))));
+                                            }
+                                            ui.label(RichText::new(&**name).strong());
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} Kopien à {} – {} doppelt",
+                                                    g.files.len(),
+                                                    format_size(g.size),
+                                                    format_size(g.size * (g.files.len() as u64 - 1))
+                                                ))
+                                                .weak(),
+                                            );
+                                        });
+                                        for (n, k) in g.files.iter().enumerate() {
+                                            let RowKey::File(d, i) = *k else { continue };
+                                            let path = tree.nodes[d].path.join(&*tree.nodes[d].files[i].name);
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(22.0);
+                                                if n == 0 {
+                                                    ui.label(RichText::new("✔").color(green)).on_hover_text("Älteste Kopie – bleibt erhalten");
+                                                    let r = ui.add(egui::Label::new(RichText::new(format!("bleibt: {}", rel(&self.root, &path))).weak()).truncate());
+                                                    path_menu(&r, &path, false, actions);
+                                                } else {
+                                                    let mut on = self.checked.contains(k);
+                                                    if ui.checkbox(&mut on, "").changed() {
+                                                        toggles.push((*k, on));
+                                                    }
+                                                    let r = ui.add(egui::Label::new(rel(&self.root, &path)).truncate())
+                                                        .on_hover_text(path.display().to_string());
+                                                    path_menu(&r, &path, false, actions);
+                                                }
+                                            });
+                                        }
+                                    }
+                                    if groups.len() > 300 {
+                                        ui.label(RichText::new(format!("… und {} weitere Gruppen", groups.len() - 300)).weak());
+                                    }
+                                }
+                                _ => {}
+                            }
+                        });
+                    continue;
+                }
+                if items.is_empty() {
+                    continue;
+                }
+                let total: u64 = items.iter().map(|s| s.size).sum();
+                let head = format!("{} {} – {}", cat.icon(), cat.title(), format_size(total));
+                let head = if items.len() > 1 { format!("{head}  ({} Einträge)", items.len()) } else { head };
+                egui::CollapsingHeader::new(RichText::new(head).strong())
+                    .id_salt(("cat", cat as u8))
+                    .default_open(items.len() <= 15)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(badge).small().color(badge_col));
+                            ui.label(RichText::new(cat.hint()).small().weak());
+                        });
+                        let all_on = items.iter().all(|s| self.checked.contains(&s.id));
+                        let mut all = all_on;
+                        if items.len() > 1 && ui.checkbox(&mut all, RichText::new("Alle in dieser Gruppe").small()).changed() {
+                            for s in &items {
+                                toggles.push((s.id, all));
+                            }
+                        }
+                        for s in items.iter().take(300) {
+                            ui.horizontal(|ui| {
+                                let mut on = self.checked.contains(&s.id);
+                                if ui.checkbox(&mut on, "").changed() {
+                                    toggles.push((s.id, on));
+                                }
+                                ui.add_sized(
+                                    [80.0, 18.0],
+                                    egui::Label::new(RichText::new(format_size(s.size)).strong()),
+                                );
+                                if s.admin {
+                                    ui.label(RichText::new("🛡 Admin").small().color(yellow))
+                                        .on_hover_text("Braucht Administratorrechte");
+                                }
+                                let mut job = egui::text::LayoutJob::default();
+                                let style = ui.style().clone();
+                                RichText::new(rel(&self.root, &s.path)).append_to(&mut job, &style, egui::FontSelection::Default, Align::Center);
+                                RichText::new(format!("   {}", s.reason)).weak().append_to(&mut job, &style, egui::FontSelection::Default, Align::Center);
+                                let r = ui.add(egui::Label::new(job).truncate()).on_hover_text(format!("{}\n{}", s.path.display(), s.reason));
+                                path_menu(&r, &s.path, matches!(s.id, RowKey::Dir(_)), actions);
+                            });
+                        }
+                        if items.len() > 300 {
+                            ui.label(RichText::new(format!("… und {} weitere", items.len() - 300)).weak());
+                        }
+                    });
+            }
+            // Von Windows verwaltete Dateien nur erklären.
+            let root = &tree.nodes[0];
+            let sys: Vec<(&str, u64)> = root
+                .files
+                .iter()
+                .filter(|f| !f.removed)
+                .filter_map(|f| {
+                    let n = f.name.to_lowercase();
+                    matches!(n.as_str(), "pagefile.sys" | "hiberfil.sys" | "swapfile.sys").then_some((&*f.name, f.size))
+                })
+                .collect();
+            if !sys.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("ℹ Von Windows verwaltet (nicht löschbar)").strong());
+                for (n, size) in sys {
+                    let tip = match n.to_lowercase().as_str() {
+                        "hiberfil.sys" => "Ruhezustand/Schnellstart. Abschalten mit „powercfg /h off“ (als Administrator) gibt den Platz frei.",
+                        "pagefile.sys" => "Auslagerungsdatei. Größe unter Systemeigenschaften > Erweitert > Leistung > Virtueller Arbeitsspeicher.",
+                        _ => "Auslagerung für Store-Apps – von Windows verwaltet.",
+                    };
+                    ui.label(RichText::new(format!("{n}: {} – {tip}", format_size(size))).small().weak());
+                }
+            }
+        });
+        for (k, on) in toggles {
+            if on {
+                self.checked.insert(k);
+            } else {
+                self.checked.remove(&k);
+            }
+        }
+        if cancel_dups {
+            if let Some(d) = &self.dups {
+                d.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        if restart_dups {
+            self.start_dup_search(&ctx);
+        }
+        if let Some(permanent) = do_delete {
+            self.cleanup_delete(permanent, actions);
+        }
+    }
+
     fn types_ui(&mut self, ui: &mut egui::Ui, icons: &mut IconCache, pane: usize) {
         let ctx = ui.ctx().clone();
         let dark = ui.visuals().dark_mode;
@@ -910,10 +1342,42 @@ impl UsageView {
     }
 }
 
+/// Pfad relativ zum gescannten Ordner (der gemeinsame Anfang sagt nichts aus).
+fn rel(root: &Path, p: &Path) -> String {
+    match p.strip_prefix(root) {
+        Ok(r) if !r.as_os_str().is_empty() => format!("…\\{}", r.display()),
+        _ => p.display().to_string(),
+    }
+}
+
+/// Rechtsklick-Menü für einen Pfad in den Vorschlägen.
+fn path_menu(r: &egui::Response, path: &Path, is_dir: bool, actions: &mut Vec<UsageAction>) {
+    r.context_menu(|ui| {
+        let folder = if is_dir { Some(path) } else { path.parent() };
+        if let Some(f) = folder {
+            if ui.button("Ordner öffnen").clicked() {
+                actions.push(UsageAction::OpenFolder(f.to_path_buf()));
+                ui.close();
+            }
+        }
+        if !is_dir && ui.button("Öffnen").clicked() {
+            actions.push(UsageAction::OpenFile(path.to_path_buf()));
+            ui.close();
+        }
+        if ui.button("Pfad kopieren").clicked() {
+            actions.push(UsageAction::CopyPath(path.to_string_lossy().into_owned()));
+            ui.close();
+        }
+    });
+}
+
 impl Drop for UsageView {
     fn drop(&mut self) {
         // Laufenden Scan beenden, wenn die Ansicht geschlossen wird.
         self.scan.cancel.store(true, Ordering::Relaxed);
+        if let Some(d) = &self.dups {
+            d.cancel.store(true, Ordering::Relaxed);
+        }
     }
 }
 

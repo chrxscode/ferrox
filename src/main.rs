@@ -2,6 +2,7 @@
 
 mod app;
 mod archive;
+mod cleanup;
 mod clipboard;
 mod compare;
 mod copy;

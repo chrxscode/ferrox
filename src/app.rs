@@ -2540,7 +2540,12 @@ impl ExplorerApp {
                                 Phase::Cancelled => "Abgebrochen".into(),
                                 Phase::Done => {
                                     let skipped = job.skipped.load(Ordering::Relaxed);
-                                    let mut s = format!("Fertig: {files_done} Dateien, {} in {}", format_size(done), fmt_duration(elapsed));
+                                    let mut s = if matches!(job.kind, JobKind::Delete | JobKind::Recycle) {
+                                        // Beim Löschen gibt es keine übertragenen Bytes.
+                                        format!("Fertig: {files_done} Element(e) in {}", fmt_duration(elapsed))
+                                    } else {
+                                        format!("Fertig: {files_done} Dateien, {} in {}", format_size(done), fmt_duration(elapsed))
+                                    };
                                     if total > 0 {
                                         s.push_str(&format!(" – Ø {}/s", format_size(speed as u64)));
                                     }

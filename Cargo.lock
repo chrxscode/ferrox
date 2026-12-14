@@ -871,6 +871,7 @@ dependencies = [
  "trash",
  "windows 0.101.0",
  "winresource",
+ "xxhash-rust",
  "zip",
 ]
 

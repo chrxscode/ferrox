@@ -54,6 +54,12 @@ ersten Start automatisch übernommen.
 * **Speicheranalyse** (📊 Speicher, oder Rechtsklick auf Ordner/Laufwerk): wie TreeSize – Ordnerbaum nach Größe,
   größte Dateien, Dateitypen; Auswahl (Strg+Klick) per Rechtsklick, Knopf oder Entf / Umschalt+Entf in den Papierkorb oder endgültig löschen.
   Verknüpfungspunkte (Junctions) werden nicht verfolgt. Für Systemordner ohne Zugriff als Administrator starten.
+* **Löschvorschläge** (Reiter 💡 Vorschläge in der Speicheranalyse): temporäre Dateien, Caches, Papierkorb,
+  Absturzberichte und alte Protokolle, Windows-Update-Reste (grün = sicher, vorausgewählt), dazu
+  Build-Ordner eigener Projekte (`node_modules`, Rust-`target`, Unity-`Library` …), alte Installer in Downloads,
+  große alte Dateien und **doppelte Dateien** (gleicher Inhalt per Prüfsumme, die älteste Kopie bleibt;
+  Programm- und Spieleordner werden ausgelassen). Gelb = bitte prüfen, nie vorausgewählt.
+  Gelöscht wird nur nach Rückfrage.
 
 ## Tastenkürzel
 
