@@ -4,6 +4,9 @@ use eframe::egui::{self, Color32, CornerRadius, Stroke, Theme, Visuals};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0xE0, 0x6C, 0x2B); // Rost-Orange
 pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xC4, 0x55, 0x16);
+pub const GREEN: Color32 = Color32::from_rgb(0x3F, 0xB9, 0x50);
+pub const RED: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
+pub const YELLOW: Color32 = Color32::from_rgb(0xD9, 0x9A, 0x1E);
 
 pub fn folder_color(dark: bool) -> Color32 {
     if dark { Color32::from_rgb(0xF2, 0xB8, 0x4B) } else { Color32::from_rgb(0xD9, 0x95, 0x1E) }

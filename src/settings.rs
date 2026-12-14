@@ -48,6 +48,12 @@ pub struct Settings {
     pub left_tabs: Vec<PathBuf>,
     pub right_tabs: Vec<PathBuf>,
     pub sidebar_visible: bool,
+    /// Beim Start im Hintergrund nach einer neuen Version suchen.
+    pub check_updates: bool,
+    /// Diese Version nicht mehr von selbst anbieten.
+    pub skipped_version: String,
+    /// Beim Start ohne Adminrechte fragen, ob als Administrator neu gestartet werden soll.
+    pub ask_admin: bool,
 }
 
 impl Default for Settings {
@@ -63,6 +69,9 @@ impl Default for Settings {
             left_tabs: Vec::new(),
             right_tabs: Vec::new(),
             sidebar_visible: true,
+            check_updates: true,
+            skipped_version: String::new(),
+            ask_admin: true,
         }
     }
 }

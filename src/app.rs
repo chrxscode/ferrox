@@ -362,6 +362,8 @@ enum Dialog {
     ConfirmDelete { paths: Vec<PathBuf>, permanent: bool },
     NewFolder { pane: usize, name: String },
     About,
+    Update,
+    AskAdmin { dont_ask: bool },
 }
 
 #[derive(Clone)]
@@ -425,6 +427,10 @@ pub struct ExplorerApp {
     pane_rects: [egui::Rect; 2],
     icons: crate::icons::IconCache,
     logo: Option<egui::TextureHandle>,
+    updater: crate::update::Updater,
+    /// Update-Dialog für die gefundene Version schon gezeigt?
+    update_prompted: bool,
+    restarting: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -483,8 +489,20 @@ impl ExplorerApp {
             pane_rects: [egui::Rect::NOTHING; 2],
             icons: Default::default(),
             logo: load_logo(&cc.egui_ctx),
+            updater: Default::default(),
+            update_prompted: false,
+            restarting: false,
             settings,
         };
+        if app.settings.check_updates {
+            app.updater.check(&cc.egui_ctx, false);
+        }
+        if app.settings.ask_admin && !crate::elevate::is_admin() {
+            app.dialog = Some(Dialog::AskAdmin { dont_ask: false });
+        }
+        if crate::update::JUST_UPDATED.load(Ordering::SeqCst) {
+            app.toast(format!("Ferrox wurde auf Version {} aktualisiert", env!("CARGO_PKG_VERSION")));
+        }
 
         let left: Vec<PathBuf> = app.settings.left_tabs.iter().filter(|p| p.is_dir()).cloned().collect();
         let right: Vec<PathBuf> = app.settings.right_tabs.iter().filter(|p| p.is_dir()).cloned().collect();
@@ -1471,6 +1489,7 @@ impl eframe::App for ExplorerApp {
 
         self.dialogs_ui(&ctx);
         self.sync_usage_deletions();
+        self.update_tick(&ctx);
         self.settings_window(&ctx);
         self.toast_ui(&ctx);
 
@@ -1751,6 +1770,12 @@ impl ExplorerApp {
                         if ui.button("ℹ").on_hover_text("Über Ferrox").clicked() {
                             self.dialog = Some(Dialog::About);
                         }
+                        if let crate::update::State::Available(r) | crate::update::State::Downloading(r) = self.updater.state() {
+                            let b = egui::Button::new(RichText::new(format!("⬆ Update {}", r.version)).color(Color32::WHITE)).fill(accent);
+                            if ui.add(b).on_hover_text("Neue Version verfügbar").clicked() {
+                                self.dialog = Some(Dialog::Update);
+                            }
+                        }
                         if ui.button("⚙").on_hover_text("Einstellungen").clicked() {
                             self.show_settings = !self.show_settings;
                         }
@@ -1765,6 +1790,10 @@ impl ExplorerApp {
                         }
                         if settings::is_portable() {
                             ui.label(RichText::new("PORTABLE").small().color(accent));
+                        }
+                        if crate::elevate::is_admin() {
+                            ui.label(RichText::new("🛡 ADMIN").small().color(theme::YELLOW))
+                                .on_hover_text("Ferrox läuft mit Administratorrechten");
                         }
                     });
                 });
@@ -2724,9 +2753,50 @@ impl ExplorerApp {
                         ui.heading(RichText::new("Ferrox").size(26.0).strong());
                     });
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.horizontal_wrapped(|ui| {
+                        use crate::update::State as U;
+                        let st = self.updater.state();
+                        if ui.add_enabled(!self.updater.busy(), egui::Button::new("🔄 Nach Updates suchen")).clicked() {
+                            self.updater.check(ctx, true);
+                            self.update_prompted = false;
+                        }
+                        match st {
+                            U::Checking => {
+                                ui.spinner();
+                                ui.label("Suche …");
+                            }
+                            U::UpToDate => {
+                                ui.label(RichText::new("✔ Ferrox ist aktuell").color(theme::GREEN));
+                            }
+                            U::Available(r) | U::Downloading(r) => {
+                                if ui.link(format!("Version {} verfügbar", r.version)).clicked() {
+                                    run = Some(Box::new(|a: &mut ExplorerApp| a.dialog = Some(Dialog::Update)));
+                                }
+                            }
+                            U::Failed(e) => {
+                                ui.label(RichText::new(e).small().color(theme::RED));
+                            }
+                            U::Installed(_) | U::Idle => {}
+                        }
+                    });
+                    if ui.checkbox(&mut self.settings.check_updates, "Beim Start nach Updates suchen").changed() && self.settings.check_updates {
+                        self.settings.skipped_version.clear();
+                    }
+                    ui.hyperlink_to("Projektseite auf GitHub", format!("https://github.com/{}", crate::update::REPO));
                     ui.add_space(6.0);
                     ui.label("Schneller Dateimanager in Rust für Windows 10/11 und Windows Server 2016 bis 2025.");
                     ui.label(if settings::is_portable() { "Modus: Portable (Einstellungen im Ordner „data“ neben der EXE)" } else { "Modus: Installiert (Einstellungen unter %APPDATA%)" });
+                    ui.horizontal_wrapped(|ui| {
+                        if crate::elevate::is_admin() {
+                            ui.label("Rechte: Administrator");
+                        } else {
+                            ui.label("Rechte: Standardbenutzer");
+                            if ui.small_button("🛡 Als Administrator neu starten").clicked() {
+                                run = Some(Box::new(|a: &mut ExplorerApp| a.restart_elevated()));
+                            }
+                        }
+                    });
+                    ui.checkbox(&mut self.settings.ask_admin, "Beim Start ohne Adminrechte nachfragen");
                     ui.add_space(6.0);
                     ui.label(RichText::new("Tastenkürzel").strong());
                     ui.label("Strg+T/W Tab öffnen/schließen · Strg+L Adresse · Strg+F Filter\nF2 Umbenennen · F7 Neuer Ordner · Entf Papierkorb\nF5/F6 Kopieren/Verschieben in andere Spalte · Tab Spalte wechseln\nAlt+Pfeiltasten Navigieren · Rücktaste Übergeordneter Ordner");
@@ -2739,6 +2809,123 @@ impl ExplorerApp {
                     close = true;
                 }
             }
+            Some(Dialog::AskAdmin { dont_ask }) => {
+                let mut restart = false;
+                let r = egui::Modal::new(egui::Id::unique("ask_admin")).show(ctx, |ui| {
+                    ui.set_width(460.0);
+                    ui.heading("🛡 Als Administrator starten?");
+                    ui.add_space(4.0);
+                    ui.label("Ferrox läuft ohne Administratorrechte. Dann sind manche Vorgänge nicht möglich, z. B.:");
+                    ui.label("• Kopieren, Löschen und Umbenennen in Systemordnern (Windows, Programme, andere Benutzer)\n• Ordner ohne Zugriff in der Speicheranalyse und Windows-Update-Reste bereinigen\n• Updates einspielen, wenn Ferrox unter „Programme“ liegt");
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Hinweis: Als Administrator lassen sich keine Dateien aus dem normalen Explorer in Ferrox ziehen – das verhindert Windows.")
+                            .small()
+                            .weak(),
+                    );
+                    ui.add_space(6.0);
+                    ui.checkbox(dont_ask, "Nicht mehr fragen (in ℹ wieder einschaltbar)");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("🛡 Als Administrator neu starten").strong()).clicked() {
+                            restart = true;
+                            close = true;
+                        }
+                        if ui.button("Ohne Adminrechte fortfahren").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                if r.should_close() && can_close {
+                    close = true;
+                }
+                if close && *dont_ask {
+                    self.settings.ask_admin = false;
+                }
+                if restart {
+                    run = Some(Box::new(|a: &mut ExplorerApp| a.restart_elevated()));
+                }
+            }
+            Some(Dialog::Update) => {
+                use crate::update::State as U;
+                let st = self.updater.state();
+                let jobs_running = self.jobs.iter().any(|j| !j.is_finished());
+                let r = egui::Modal::new(egui::Id::unique("update")).show(ctx, |ui| {
+                    ui.set_width(460.0);
+                    ui.horizontal(|ui| {
+                        if let Some(logo) = &self.logo {
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(logo.id(), egui::vec2(32.0, 32.0))));
+                        }
+                        ui.heading("Update verfügbar");
+                    });
+                    match &st {
+                        U::Available(rel) | U::Downloading(rel) => {
+                            ui.label(format!(
+                                "Ferrox {} ist erschienen – installiert ist {}.",
+                                rel.version,
+                                crate::update::current_version()
+                            ));
+                            ui.hyperlink_to("Details auf GitHub", &rel.page);
+                            if !rel.notes.is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Neu in dieser Version").strong());
+                                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                    ui.label(rel.notes.replace("\r\n", "\n"));
+                                });
+                            }
+                            ui.add_space(8.0);
+                            if let U::Downloading(_) = st {
+                                let done = self.updater.done.load(Ordering::Relaxed);
+                                let total = self.updater.total.load(Ordering::Relaxed).max(1);
+                                ui.add(
+                                    egui::ProgressBar::new(done as f32 / total as f32)
+                                        .text(format!("Lade herunter … {} von {}", format_size(done), format_size(total))),
+                                );
+                            } else {
+                                if jobs_running {
+                                    ui.label(RichText::new("Bitte warten, bis die laufenden Kopier- und Löschvorgänge fertig sind.").color(theme::YELLOW));
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    let b = egui::Button::new(RichText::new("⬆ Installieren und neu starten").strong());
+                                    if ui.add_enabled(!jobs_running, b).on_hover_text(format!("Lädt Ferrox.exe ({}) und ersetzt diese Version", format_size(rel.asset_size))).clicked() {
+                                        self.updater.install(ctx, rel.clone());
+                                    }
+                                    if ui.button("Später").clicked() {
+                                        close = true;
+                                    }
+                                    if ui.button("Diese Version überspringen").clicked() {
+                                        self.settings.skipped_version = rel.version.clone();
+                                        close = true;
+                                    }
+                                });
+                            }
+                        }
+                        U::Failed(e) => {
+                            ui.label(RichText::new(e).color(theme::RED));
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Download-Seite öffnen").clicked() {
+                                    let _ = open::that(crate::update::releases_page());
+                                }
+                                if ui.button("Schließen").clicked() {
+                                    self.updater.reset();
+                                    close = true;
+                                }
+                            });
+                        }
+                        U::Installed(v) => {
+                            ui.label(format!("Version {v} ist installiert. Ferrox startet neu …"));
+                        }
+                        _ => {
+                            close = true;
+                        }
+                    }
+                });
+                // Während des Downloads nicht wegklicken.
+                if r.should_close() && can_close && !matches!(st, U::Downloading(_) | U::Installed(_)) {
+                    close = true;
+                }
+            }
             None => {}
         }
         if close {
@@ -2746,6 +2933,55 @@ impl ExplorerApp {
         }
         if let Some(f) = run {
             f(self);
+        }
+    }
+
+    /// Ferrox per UAC als Administrator neu starten und dieses Fenster schließen.
+    fn restart_elevated(&mut self) {
+        if self.jobs.iter().any(|j| !j.is_finished()) {
+            self.toast("Bitte warten, bis die laufenden Vorgänge fertig sind");
+            return;
+        }
+        match crate::elevate::restart_as_admin() {
+            Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.toast(e),
+        }
+    }
+
+    /// Ergebnis der Update-Prüfung auswerten: Dialog anbieten bzw. neu starten.
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        use crate::update::State as U;
+        match self.updater.state() {
+            U::Available(r) if !self.update_prompted => {
+                let manual = self.updater.manual.load(Ordering::SeqCst);
+                // Nur für automatische Tests in Debug-Builds: ohne Klick installieren.
+                if cfg!(debug_assertions) && std::env::var("FERROX_UPDATE_AUTOINSTALL").is_ok() {
+                    self.update_prompted = true;
+                    self.updater.install(ctx, r);
+                    return;
+                }
+                if manual || r.version != self.settings.skipped_version {
+                    if matches!(self.dialog, None | Some(Dialog::About)) {
+                        self.update_prompted = true;
+                        self.dialog = Some(Dialog::Update);
+                        self.dialog_frames = 0;
+                    }
+                } else {
+                    self.update_prompted = true;
+                }
+            }
+            U::Installed(v) if !self.restarting => {
+                // Neu starten: Der neue Prozess wartet, bis dieser beendet ist
+                // und seine Einstellungen gespeichert hat.
+                self.restarting = true;
+                self.dialog = None;
+                if crate::update::restart() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.toast(format!("Version {v} installiert – bitte Ferrox neu starten"));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2780,6 +3016,9 @@ impl ExplorerApp {
                     ui.end_row();
                     ui.label("Versteckte Dateien");
                     ui.checkbox(&mut self.settings.show_hidden, "");
+                    ui.end_row();
+                    ui.label("Updates");
+                    ui.checkbox(&mut self.settings.check_updates, "Beim Start suchen");
                     ui.end_row();
                     ui.label("Datenablage");
                     ui.label(match settings::portable_data_dir() {

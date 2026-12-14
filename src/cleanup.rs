@@ -164,7 +164,7 @@ fn ext(name: &str) -> String {
 }
 
 pub fn is_admin() -> bool {
-    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
+    crate::elevate::is_admin()
 }
 
 /// Erzeugt alle Vorschläge (ohne Duplikate) aus dem Baum.

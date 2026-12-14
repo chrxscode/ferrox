@@ -61,6 +61,23 @@ ersten Start automatisch übernommen.
   Programm- und Spieleordner werden ausgelassen). Gelb = bitte prüfen, nie vorausgewählt.
   Gelöscht wird nur nach Rückfrage.
 
+## Updates
+
+Ferrox sucht beim Start im Hintergrund nach einer neuen Version (GitHub-Releases von
+[chrxscode/ferrox](https://github.com/chrxscode/ferrox/releases)); von Hand über **ℹ → Nach Updates suchen**.
+Gibt es eine, zeigt Ferrox die Neuerungen und fragt nach. Erst nach Bestätigung wird die neue `Ferrox.exe`
+geladen, auf Größe und SHA-256-Prüfsumme geprüft, gegen die laufende EXE getauscht und Ferrox neu gestartet –
+Einstellungen und Tabs bleiben erhalten. Liegt Ferrox in einem Ordner ohne Schreibrechte (z. B. Programme),
+das Update einmal mit „Als Administrator ausführen“ starten. Abschalten: ℹ oder ⚙ → „Beim Start suchen“.
+
+## Administratorrechte
+
+Startet Ferrox ohne Adminrechte, fragt es, ob es sich als Administrator neu starten soll (UAC-Abfrage) –
+sonst klappen z. B. Änderungen in Systemordnern oder das Bereinigen von Windows-Update-Resten nicht.
+„Nicht mehr fragen“ schaltet die Frage ab; über ℹ lässt sie sich wieder einschalten oder Ferrox jederzeit
+als Administrator neu starten. Als Administrator funktioniert Ziehen & Ablegen aus dem normalen Explorer
+nicht (Windows-Sicherheit).
+
 ## Tastenkürzel
 
 | Taste | Aktion |
@@ -86,3 +103,9 @@ cargo build --release              # target\release\Ferrox.exe
 cargo test --release                # Tests inkl. Kopier-Engine
 python scripts\make_icon.py         # Icon neu erzeugen (assets\ferrox.ico/.png, braucht Pillow)
 ```
+
+### Neue Version veröffentlichen
+
+1. Version in `Cargo.toml` erhöhen und committen.
+2. `.\release.ps1 -Notes "Was ist neu"` – baut, pusht, setzt das Tag `v<version>` und lädt
+   `Ferrox.exe` (für den Updater) und das Portable-ZIP als GitHub-Release hoch.

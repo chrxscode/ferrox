@@ -6,11 +6,13 @@ mod cleanup;
 mod clipboard;
 mod compare;
 mod copy;
+mod elevate;
 mod fsutil;
 mod icons;
 mod search;
 mod settings;
 mod theme;
+mod update;
 mod usage;
 
 use eframe::egui;
@@ -28,6 +30,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     // `--software` erzwingt den CPU-Renderer (WARP), z. B. für RDP-Sitzungen
     // oder VMs ohne brauchbaren Grafiktreiber.
+    // Nach einem Update: auf den alten Prozess warten, alte EXE entfernen.
+    if update::on_startup(&args) {
+        update::JUST_UPDATED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let force_software = args.iter().any(|a| a == "--software")
         || std::env::var("FERROX_SOFTWARE_RENDER").is_ok();
     let start_path: Vec<std::path::PathBuf> = args
